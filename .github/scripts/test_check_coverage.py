@@ -90,5 +90,55 @@ class HfIdsTest(unittest.TestCase):
                 cc.hf_ids(date(2026, 10, 1))
 
 
+
+GOOD_PAPER = "# 標題\n\n" + "".join(f"## {name}\n\n{'內容' * 30}\n\n---\n\n" for name in cc.REQUIRED_SECTIONS)
+
+
+class QualityTest(unittest.TestCase):
+    def _problems(self, files: dict[str, str]) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            return cc.quality_problems(Path(tmp))
+
+    def test_complete_paper_passes(self):
+        self.assertEqual(self._problems({"2610.00001_A.md": GOOD_PAPER}), [])
+
+    def test_flags_leaked_model_reasoning(self):
+        leaked = GOOD_PAPER.replace("## 摘要翻譯\n\n", "## 摘要翻譯\n\n<mm:think>The user wants...</mm:think>\n")
+
+        problems = self._problems({"2610.00001_A.md": leaked})
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("2610.00001_A.md", problems[0])
+        self.assertIn("reasoning", problems[0])
+
+    def test_quoted_think_tags_in_paper_content_are_fine(self):
+        quoted = GOOD_PAPER.replace("## 深度分析\n\n", "## 深度分析\n\n模型輸出 `<think>...</think>` 推理軌跡。")
+
+        self.assertEqual(self._problems({"2610.00001_A.md": quoted}), [])
+
+    def test_model_subheadings_do_not_split_a_section(self):
+        nested = GOOD_PAPER.replace("## 實務應用指南\n\n", "## 實務應用指南\n\n## 適用場景\n")
+
+        self.assertEqual(self._problems({"2610.00001_A.md": nested}), [])
+
+    def test_flags_missing_and_empty_sections(self):
+        no_qa = GOOD_PAPER.replace("## 論文問答", "## 其他")
+        empty_tldr = GOOD_PAPER.replace(f"## ⚡ TL;DR\n\n{'內容' * 30}", "## ⚡ TL;DR\n\n")
+
+        problems = self._problems({"2610.00001_A.md": no_qa, "2610.00002_B.md": empty_tldr})
+
+        self.assertEqual(len(problems), 2)
+        self.assertIn("論文問答", problems[0])
+        self.assertIn("⚡ TL;DR", problems[1])
+
+    def test_main_fails_on_quality_problems_even_with_full_coverage(self):
+        with mock.patch.object(cc, "check", return_value=[]), \
+                mock.patch.object(cc, "quality_problems", return_value=["2610.00001_A.md: leaked model reasoning"]), \
+                mock.patch.object(cc, "translated_ids", return_value=set()):
+            self.assertEqual(cc.main(["check_coverage.py"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
